@@ -1,30 +1,4 @@
-# Install model definition and optimization packages
-#install.packages(c("ompr", "ompr.roi", "ROI", "ROI.plugin.glpk", "dplyr"))
-library(ompr)
-library(ompr.roi)
-library(ROI)
-library(ROI.plugin.glpk)
-library(dplyr)
-library(ggplot2)
-# ==========================================
-# 1. Synthetic Dataset (6 Jobs)
-# ==========================================
-n_jobs <- 6 # number of jobs to complete
-T_horizon <- 24  # Total discrete time slots (e.g., hours)
-R_cap <- 16      # Regular working capacity (slots 1..16 regular, 17..24 overtime)
-
-jobs <- data.frame(
-  job = 1:n_jobs,
-  p   = c(4, 3, 5, 2, 4, 3),   # Processing time (in slots)
-  r   = c(1, 2, 1, 5, 8, 10),  # Release time (earliest start slot)
-  d   = c(8, 7, 14, 10, 18, 20), # Due date (target completion slot)
-  w   = c(5, 8, 4, 10, 6, 7)   # Lateness penalty weight per slot late
-)
-
-c_ot <- 15 # Cost per unit of overtime used
-
-# ==========================================
-# 2. Build MILP Model
+# Pre-Emptive Job Scheduling Problem
 # Objective: minimize weighted tardiness + overtime cost.
 # Assumptions:
 # 1) One available machine.
@@ -35,6 +9,116 @@ c_ot <- 15 # Cost per unit of overtime used
 # 6) Jobs have individual weights w[j] for their tardiness L[j] >= c[j]-d[j], where c are the completion time slots, and d are the due time slots.
 # 7) Overtime cost c_ot is the same for all jobs.
 
+# Install model definition and optimization packages
+#install.packages(c("ompr", "ompr.roi", "ROI", "ROI.plugin.glpk", "dplyr", "curl"))
+# Ctrl + Shift + F10 to restart
+library(curl)
+library(ompr)
+library(ompr.roi)
+library(ROI)
+library(ROI.plugin.glpk)
+library(dplyr)
+library(ggplot2)
+
+# ==========================================
+# 1. Synthetic Dataset (Manual, or Retrieve & Adapt a JSPLIB Multi-Machine Instance)
+# ==========================================
+
+# ==========================================
+# Option A: Manual Input
+n_jobs <- 6 # number of jobs to complete
+T_horizon <- 24  # Total discrete time slots (e.g., hours)
+R_cap <- 16      # Regular working capacity (slots 1..16 regular, 17..24 overtime)
+
+jobs <- data.frame(
+  job = 1:n_jobs,
+  r   = c(1, 2, 1, 5, 8, 10),  # Release time (earliest start slot)
+  p   = c(4, 3, 5, 2, 4, 3),   # Processing time (in slots)
+  d   = c(8, 7, 14, 10, 18, 20), # Due date (target completion slot)
+  w   = c(5, 8, 4, 10, 6, 7)   # Lateness penalty weight per slot late
+)
+
+c_ot <- 15 # Cost per unit of overtime used
+# ==========================================
+# Option B: Use JSPLIB instance
+
+# Retrieve & Parse JSPLIB into a `jobs` data.frame
+# Use first operation processing time, total processing time, or Machine 0 processing time.
+fetch_jsplib_jobs <- function(
+    instance_name = "ft06",
+    duration_type = c("first_op", "total", "machine_0"),
+    tightness = 1.8,
+    seed = 42
+) {
+  duration_type <- match.arg(duration_type)
+  set.seed(seed)
+  
+  # Construct full raw GitHub URL
+  url <- paste0(
+    "https://raw.githubusercontent.com/tamy0612/JSPLIB/refs/heads/master/instances/",
+    instance_name
+  )
+  
+  # Fetch lines safely via curl
+  con <- curl(url)
+  on.exit(close(con))
+  raw_lines <- readLines(con, warn = FALSE)
+  
+  # Filter out comments and blank lines
+  data_lines <- raw_lines[!grepl("^\\s*#", raw_lines) & nzchar(trimws(raw_lines))]
+  
+  # Parse header: number of jobs
+  header <- scan(text = data_lines[1], what = integer(), quiet = TRUE)
+  n_jobs <- header[1]
+  
+  # Extract processing durations per job
+  p_vec <- numeric(n_jobs)
+  
+  for (j in 1:n_jobs) {
+    vals <- scan(text = data_lines[j + 1], what = integer(), quiet = TRUE)
+    machines  <- vals[seq(1, length(vals), by = 2)]
+    durations <- vals[seq(2, length(vals), by = 2)]
+    
+    p_vec[j] <- switch(
+      duration_type,
+      "first_op"  = durations[1],
+      "total"     = sum(durations),
+      "machine_0" = sum(durations[machines == 0])
+    )
+  }
+  
+  # Derive single-machine scheduling parameters (r, d, w)
+  r_vec <- sample(1:max(3, round(sum(p_vec) * 0.2)), n_jobs, replace = TRUE)
+  d_vec <- r_vec + round(p_vec * tightness)
+  w_vec <- sample(1:10, n_jobs, replace = TRUE)
+  
+  # Return data.frame matching your MILP script
+  data.frame(
+    n_jobs = n_jobs,
+    job = 1:n_jobs,
+    r   = r_vec,
+    p   = p_vec,
+    d   = d_vec,
+    w   = w_vec
+  )
+}
+
+# 1. Retrieve JSPLIB Dataset (e.g., "ft06")
+set.seed(42) # For reproducible weights/release offsets
+jobs <- fetch_jsplib_jobs("ft06", "first_op") #Options: "first_op", "total", "machine_0"
+# "first_op": Use the first operation's processing time (keeps T_horizon small for MILP)
+# "total":    Use aggregate job work
+n_jobs <- nrow(jobs)
+
+# Set horizon and regular capacity proportional to total workload
+T_horizon <- max(max(jobs$d) + 5, sum(jobs$p) + max(jobs$r))
+R_cap     <- round(T_horizon * 0.70) # 70% regular shift, 30% overtime (slots 1..R_cap regular, R_cap+1..T_horizon overtime)
+c_ot      <- 15
+
+print(jobs)
+
+# ==========================================
+# 2. Build MILP Model
 # ==========================================
 model <- MIPModel() %>%
   
@@ -98,7 +182,7 @@ model <- MIPModel() %>%
 # ==========================================
 # 3. Solve & Extract Results
 # ==========================================
-result <- solve_model(model, with_ROI(solver = "glpk", verbose = TRUE, tm_limit=28800))
+result <- solve_model(model, with_ROI(solver = "glpk", verbose = TRUE, tm_limit=300))
 # Time limit in milliseconds
 
 cat("\nSolver Status:", solver_status(result), "\n")
@@ -121,7 +205,6 @@ schedule <- get_solution(result, x[j, t]) %>%
   select(Time_Slot = t, Shift, Job = j)
 
 print(schedule)
-
 
 # ==========================================
 # 4. Gantt chart
@@ -228,4 +311,3 @@ ggplot() +
     legend.position = "bottom",
     plot.title = element_text(face = "bold")
   )
-
