@@ -28,7 +28,7 @@ library(ggplot2)
 # Option A: Manual Input
 n_jobs <- 6 # number of jobs to complete
 T_horizon <- 24  # Total discrete time slots (e.g., hours)
-R_cap <- 16      # Regular working capacity (slots 1..16 regular, 17..24 overtime)
+R_cap <- 16      # Regular working capacity (slots 1..R_cap regular, R_cap+1..T_horizon overtime)
 
 jobs <- data.frame(
   job = 1:n_jobs,
@@ -118,6 +118,67 @@ c_ot      <- 15
 print(jobs)
 
 # ==========================================
+# Option C: Benchmark instances for the preemptive single machine scheduling of equal-length jobs minimizing the TWT objective function
+# [Artem Fomin, "Benchmark instances for the preemptive single machine scheduling of equal-length jobs minimizing Total Weighted Tardiness", https://data.mendeley.com/datasets/pdkr3nmt2h/3  DOI: 10.17632/pdkr3nmt2h.3]
+# Format:
+# n - number of jobs [10, 350]
+# p - common processing time [2, 20]
+# r[j] - release date of each job: uniform distribution U[1, p*(n-6)]
+# d[j] - due date of each job: U[r[j] + p, p*(n-5)]
+# w[j] - weight (priority) of each job: U[1,30]
+# instances/Benchmark_twt_small
+parse_scheduling_fomin <- function(file_path) {
+  # Read non-empty, non-comment lines
+  lines <- readLines(file_path, warn = FALSE)
+  lines <- lines[!grepl("^\\s*#", lines) & nzchar(trimws(lines))]
+  
+  # Extract the single integers from the first two rows
+  n_jobs   <- as.integer(trimws(lines[1]))
+  p_same <- as.integer(trimws(lines[2])) # Second single-integer row (e.g., T_horizon or R_cap)
+  
+  # Parse the remaining job rows into a matrix (n_jobs x 4)
+  job_lines <- lines[3:(2 + n_jobs)]
+  mat <- do.call(rbind, lapply(job_lines, function(line) {
+    scan(text = line, what = integer(), quiet = TRUE)
+  }))
+
+  # Construct the exact requested data.frame
+  data.frame(
+    job    = 1:n_jobs,
+    r      = mat[1, ],
+    p      = p_same,
+    d      = mat[2, ],
+    w      = mat[3, ]
+  )
+}
+
+fn = "C:/Sereda/Job/tutoring/varsitytutors/R/VictoriaZ/preemptive_scheduling/instances/Benchmark_twt_small/100x2/0.txt"
+jobs <- parse_scheduling_fomin(fn)
+print(jobs)
+
+n_jobs <- nrow(jobs)
+
+# Compute the minimum feasible completion time (earliest makespan)
+# Sort jobs by release time to track cumulative machine idle + processing time
+ord <- order(jobs$r) # job numbers in ascending release date
+curr_time <- 1
+for (i in ord) {
+  curr_time <- max(curr_time, jobs$r[i]) + jobs$p[i]
+}
+min_feasible_T <- curr_time - 1  # Subtract 1 because curr_time is the next free slot
+T_horizon <- max(curr_time, max(jobs$d)) + ceiling(0.2 * sum(jobs$p))
+
+# Define regular shift cutoff and overtime cost
+R_cap <- min(T_horizon - 1, round(T_horizon * 0.70))
+c_ot  <- round(mean(jobs$w) * 2.5)
+cat(sprintf("Loaded %d jobs | T_horizon = %d | R_cap = %d | c_ot = %d\n",
+            n_jobs, T_horizon, R_cap, c_ot))
+# ==========================================
+# Option D:
+# OR-Tools Library of Single-Machine Preemptive Scheduling Instances
+# Show R code for retrieving a OR-Tools instance of preemptive scheduling on single machine where only one job can be executed at each time slot.
+
+# ==========================================
 # 2. Build MILP Model
 # ==========================================
 model <- MIPModel() %>%
@@ -182,7 +243,7 @@ model <- MIPModel() %>%
 # ==========================================
 # 3. Solve & Extract Results
 # ==========================================
-result <- solve_model(model, with_ROI(solver = "glpk", verbose = TRUE, tm_limit=300))
+result <- solve_model(model, with_ROI(solver = "glpk", verbose = TRUE, tm_limit=360000e3))
 # Time limit in milliseconds
 
 cat("\nSolver Status:", solver_status(result), "\n")
