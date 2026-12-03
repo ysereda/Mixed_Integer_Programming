@@ -236,15 +236,15 @@ model <- MIPModel() %>%
   
   # Constraint 6: Trigger overtime indicator O[t] if a job runs after R_cap
   add_constraint(
-    sum_expr(x[j, t], j = 1:n_jobs) <= O[t],
+    #sum_expr(x[j, t], j = 1:n_jobs) <= O[t],
+    sum_expr(x[j, t], j = 1:n_jobs) = O[t],
     t = (R_cap + 1):T_horizon
   )
 
 # ==========================================
 # 3. Solve & Extract Results
 # ==========================================
-result <- solve_model(model, with_ROI(solver = "glpk", verbose = TRUE, tm_limit=360000e3))
-# Time limit in milliseconds
+result <- solve_model(model, with_ROI(solver = "glpk", verbose = TRUE, tm_limit=3600e3)) # Time limit in milliseconds
 
 cat("\nSolver Status:", solver_status(result), "\n")
 cat("Optimal Objective Value:", objective_value(result), "\n\n")
@@ -300,6 +300,8 @@ job_markers <- jobs %>%
 
 # 4.2. Plot Preemptive Gantt Chart
 # ==========================================
+png(filename=paste0("SMPS.", objective_value(result), ".png"), width=2400, height=1600) # Change plot size
+
 ggplot() +
   # Shaded background region for Overtime hours
   annotate(
@@ -361,7 +363,7 @@ ggplot() +
   scale_x_continuous(breaks = seq(0, max(gantt_bars$end, job_markers$due_x) + 1, by = 2)) +
   labs(
     title = "Single-Machine Preemptive Schedule",
-    subtitle = "Segmented bars indicate job preemption; gray bands show [Release, Due] windows",
+    subtitle = paste("z =", objective_value(result),"  Segmented bars indicate job preemption; gray bands show [Release, Due] windows"),
     x = "Time (Slots / Hours)",
     y = NULL
   ) +
@@ -372,3 +374,14 @@ ggplot() +
     legend.position = "bottom",
     plot.title = element_text(face = "bold")
   )
+dev.off()
+
+# References
+# F. Jaramillo, M. Erkoc, Minimizing total weighted tardiness and overtime costs for single machine preemptive scheduling. Comput. Ind. Eng. 107, 109–119 (2017). https://doi.org/10.1016/j.cie.2017.03.012
+# F. Jaramillo, B. Keles, M. Erkoc, Modeling single machine preemptive scheduling problems for computational efficiency. Ann. Oper. Res. 285, 197–222 (2020). https://doi.org/10.1007/s10479-019-03298-9
+# J. Kanet, X. Li, A weighted modified due date rule for sequencing to minimize weighted tardiness. J. Schedul. 7, 261–276 (2004). https://doi.org/10.1023/B:JOSH.0000031421.64 487.95
+# A.A. Lazarev, D.I. Arkhipov, F. Werner, Scheduling jobs with equal processing times on a single machine: minimizing maximum lateness and makespan. Optim. Lett. 11, 165–167 (2017). https://doi.org/10.1007/s11590-016-1003-y
+# Z. Tian, C.T. Ng, T.C.E. Cheng, An o(n2) algorithm for scheduling equal-length preemptive jobs on a single machine to minimize total tardiness. J. Schedul. 9, 343–364 (2006). https://doi.org/10.1007/s10951-006-7039-6
+# J.M. van den Akker, G. Diepen, J.A. Hoogeveen, Minimizing total weighted tardiness on a single machine with release dates and equal-length jobs. J. Schedul. 13, 561–576 (2010). https://doi.org/10.1007/s10951-010-0181-1
+# J. Yuan, R. Chen, R. He, Preemptive scheduling to minimize total weighted late work and weighted number of tardy jobs. Comput. Ind. Eng. 167, 107969 (2022)
+
